@@ -134,11 +134,21 @@ class PureFunctionTests(unittest.TestCase):
         )
 
     def test_check_axes_accepts_matching_axes(self):
-        self.mg.check_axes(self.axes(), self.axes(), T0)
+        self.assertEqual(self.mg.check_axes(self.axes(), self.axes(), T0), region.MARINE_HOURS + 1)
 
-    def test_check_axes_rejects_a_short_or_shifted_time_axis(self):
+    def test_check_axes_accepts_a_shorter_horizon_and_returns_the_common_steps(self):
+        # 29-30 Nov 2026: the currents ended 1 h to 25 h before the requested window and every run failed
         times = self.mg.expected_times(T0)
-        for bad in (times[:-1], times + 1):
+        self.assertEqual(self.mg.check_axes(self.axes(times=times[:-1]), self.axes(), T0), region.MARINE_HOURS)
+        self.assertEqual(self.mg.check_axes(self.axes(times=times[:-25]), self.axes(times=times[:-10]), T0),
+                         region.MARINE_HOURS + 1 - 25)
+        shortest = times[:region.MARINE_MIN_HOURS + 1]
+        self.assertEqual(self.mg.check_axes(self.axes(times=shortest), self.axes(), T0), region.MARINE_MIN_HOURS + 1)
+
+    def test_check_axes_rejects_a_horizon_below_the_minimum_a_shifted_or_a_gappy_axis(self):
+        times = self.mg.expected_times(T0)
+        gap = self.np.delete(times, 40)
+        for bad in (times[:region.MARINE_MIN_HOURS], times + 1, gap, times[3:]):
             with self.assertRaisesRegex(ValueError, "time axis"):
                 self.mg.check_axes(self.axes(times=bad), self.axes(), T0)
 
@@ -284,8 +294,16 @@ class WriteGribTests(unittest.TestCase):
             path = os.path.join(tmp, "m.grb")
             written, count = self.mg.write_grib(path, data, lons, lats, T0)
             self.assertEqual(count, 11 * steps)
-            self.gv.validate_marine(written, "2026112318")
+            self.gv.validate_marine(written, "2026112318")  # the step count is read from the file
+            self.gv.validate_marine(written, "2026112318", steps=steps)
             self.assertLess(os.path.getsize(written), 9e6)
+            short = {name: arr[:region.MARINE_MIN_HOURS + 1] for name, arr in data.items()}
+            written, _ = self.mg.write_grib(os.path.join(tmp, "s.grb"), short, lons, lats, T0)
+            self.gv.validate_marine(written, "2026112318")
+            tiny = {name: arr[:region.MARINE_MIN_HOURS] for name, arr in data.items()}
+            written, _ = self.mg.write_grib(os.path.join(tmp, "t.grb"), tiny, lons, lats, T0)
+            with self.assertRaisesRegex(self.gv.ValidationError, "steps"):
+                self.gv.validate_marine(written, "2026112318")
 
 
 @unittest.skipUnless(HAVE_ECCODES and HAVE_NUMPY, "needs eccodes and numpy")
@@ -326,11 +344,11 @@ class LoadDataTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     def write(self, name, variables, lon_offset=0.0, system="SYSTEM", dims=("time", "latitude", "longitude"),
-              time_shift_minutes=0):
+              time_shift_minutes=0, n_steps=None):
         np = self.np
         lons = np.array([12.9583] + list(region.MARINE_LONS) + [17.5417]) + lon_offset  # one point outside each side
         lats = np.array(list(region.MARINE_LATS) + [45.4375])
-        times = self.mg.expected_times(T0).astype("datetime64[ns]") + np.timedelta64(time_shift_minutes, "m")
+        times = self.mg.expected_times(T0).astype("datetime64[ns]")[:n_steps] + np.timedelta64(time_shift_minutes, "m")
         base = (1000 * np.arange(lats.size)[:, None] + np.arange(lons.size)[None, :]).astype("float32")
         arr = np.broadcast_to(base, (times.size, lats.size, lons.size)).copy()
         arr[:, 5, 10] = np.nan  # a land point inside the region
@@ -359,6 +377,22 @@ class LoadDataTests(unittest.TestCase):
         self.assertEqual(int(self.np.isnan(uo).sum()), 1)
         self.assertAlmostEqual(float(lons[0]), 13.0, places=4)
         self.assertAlmostEqual(float(lats[-1]), 45.3958, places=3)
+
+    def test_a_shorter_horizon_gives_fewer_steps_in_every_field(self):
+        # currents 25 h short, waves 10 h short: both are cut to the common 84 steps
+        cur = self.write("cur.nc", ["uo", "vo"], system="SYS-C", n_steps=region.MARINE_HOURS + 1 - 25)
+        wave_names = [f[0] for f in self.mg.FIELDS if f[3] == "waves"]
+        wav = self.write("wav.nc", wave_names, lon_offset=1.9e-6, system="SYS-W", n_steps=region.MARINE_HOURS + 1 - 10)
+        data, _, _, _ = self.mg.load_data(cur, wav, T0)
+        for name, _, _, _ in self.mg.FIELDS:
+            self.assertEqual(data[name].shape[0], region.MARINE_HOURS + 1 - 25)
+
+    def test_a_horizon_below_the_minimum_is_still_an_error(self):
+        cur = self.write("cur.nc", ["uo", "vo"], n_steps=region.MARINE_MIN_HOURS)
+        wave_names = [f[0] for f in self.mg.FIELDS if f[3] == "waves"]
+        wav = self.write("wav.nc", wave_names, lon_offset=1.9e-6)
+        with self.assertRaisesRegex(ValueError, "time axis"):
+            self.mg.load_data(cur, wav, T0)
 
     def test_the_model_system_of_each_file_is_returned(self):
         _, _, _, systems = self.mg.load_data(*self.paths(), T0)

@@ -26,7 +26,7 @@ class SiteTests(unittest.TestCase):
     def path(self, *parts):
         return os.path.join(self.root, *parts)
 
-    def artifact(self, name, run, png=True, content=b"new-data"):
+    def artifact(self, name, run, png=True, content=b"new-data", steps=None):
         d = self.path("artifacts", name)
         if name == "wind":
             write(os.path.join(d, f"aladin_adriacenter_{run}.grb"), content)
@@ -36,7 +36,8 @@ class SiteTests(unittest.TestCase):
             write(os.path.join(d, f"copernicus_adriacenter_{run}.grb"), content)
             write(os.path.join(d, "marine_meta.json"), json.dumps({
                 "data_updated_utc": "2026-11-23T18:45:00.584Z",
-                "model_systems": {"currents": "MedFS EAS10", "waves": "MEDWAM4"}}).encode())
+                "model_systems": {"currents": "MedFS EAS10", "waves": "MEDWAM4"},
+                **({"steps": steps} if steps else {})}).encode())
         return d
 
     def prev(self, wind=None, marine=None, status=False, name="prev"):
@@ -118,6 +119,22 @@ class SiteTests(unittest.TestCase):
         self.build({"wind": "2026112512", "marine": "2026112400"}, "success", "success", None,
                    self.artifact("wind", "2026112512"), self.artifact("marine", "2026112400"), out="site2")
         self.assertNotIn("ends before the wind file", self.read("site2", "README.md"))
+
+    def test_a_shorter_water_horizon_is_published_with_its_real_end_and_a_warning(self):
+        # Copernicus served 84 of 109 steps: water 11-24 00 + 83 h = 11-27 11 ends before wind 11-25 12 + 72 h = 11-28 12
+        status, _, _, out = self.build({"wind": "2026112512", "marine": "2026112400"}, "success", "success", None,
+                                       self.artifact("wind", "2026112512"), self.artifact("marine", "2026112400", steps=84))
+        self.assertEqual(status["assets"]["marine"]["hours"], 83)
+        for page in ("README.md", "index.html"):
+            text = self.read("site", page)
+            self.assertIn("only 83 h", text)
+            self.assertIn("ends before the wind file (to 2026-11-28 12 UTC)", text)
+        self.assertIn("2026-11-27 11 UTC", self.read("site", "index.html"))  # the "Data ends" column
+        # a later full-length update clears both warnings
+        status, _, _, out = self.build({"wind": "2026112512", "marine": "2026112500"}, "success", "success", out,
+                                       self.artifact("wind", "2026112512"), self.artifact("marine", "2026112500"), out="site2")
+        self.assertNotIn("hours", status["assets"]["marine"])
+        self.assertNotIn("only", self.read("site2", "README.md"))
 
     def test_a_failed_same_day_water_update_does_not_claim_a_new_reference_time(self):
         prev = self.prev(wind="2026112400", marine="2026112400")

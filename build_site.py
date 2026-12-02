@@ -115,6 +115,8 @@ def decide(result, new, prev, ts, now):
             state["data_updated_utc"] = meta["data_updated_utc"]
         if meta.get("model_systems"):
             state["model_systems"] = meta["model_systems"]
+        if meta.get("steps"):
+            state["hours"] = meta["steps"] - 1  # Copernicus may serve fewer than region.MARINE_HOURS
         return "new", state
     if result == "skipped" and prev and prev.get("run"):
         return "kept", dict(prev)
@@ -183,10 +185,19 @@ def warnings(status):
         elif entry["state"] == "missing":
             out.append(f"{spec['title']} is not available: {failed_update(spec, entry).lower()} failed and there is no earlier file.")
     wind, marine = status["assets"]["wind"].get("run"), status["assets"]["marine"].get("run")
-    if wind and marine and run_end(marine, region.MARINE_HOURS) < run_end(wind, region.FORECAST_HOURS):
-        out.append(f"The water file (to {fmt_run(run_end(marine, region.MARINE_HOURS).strftime('%Y%m%d%H'))}) ends "
+    hours = marine_hours(status["assets"]["marine"])
+    if marine and hours < region.MARINE_HOURS:
+        out.append(f"Copernicus served only {hours} h from the reference time, not the usual {region.MARINE_HOURS} h: "
+                   "the water file is shorter than usual.")
+    if wind and marine and run_end(marine, hours) < run_end(wind, region.FORECAST_HOURS):
+        out.append(f"The water file (to {fmt_run(run_end(marine, hours).strftime('%Y%m%d%H'))}) ends "
                    f"before the wind file (to {fmt_run(run_end(wind, region.FORECAST_HOURS).strftime('%Y%m%d%H'))}).")
     return out
+
+
+def marine_hours(entry):
+    """Forecast hours the published water file holds (older status files have no 'hours': the full window)."""
+    return entry.get("hours") or region.MARINE_HOURS
 
 
 def run_end(run, hours):
@@ -232,9 +243,16 @@ def short_run(run):
     return fmt_run(run) if run else "-"
 
 
+def data_end(name, entry):
+    if not entry.get("run"):
+        return "-"
+    hours = region.FORECAST_HOURS if name == "wind" else marine_hours(entry)
+    return fmt_run(run_end(entry["run"], hours).strftime("%Y%m%d%H"))
+
+
 def render_status_table(status):
     rows = ["<table>", "<tr><th>Data</th><th>Source</th><th>Status</th><th>Model run / reference time</th>"
-            "<th>Processed / uploaded</th><th>Source data updated</th><th>Model</th></tr>"]
+            "<th>Processed / uploaded</th><th>Data ends</th><th>Source data updated</th><th>Model</th></tr>"]
     for name, spec in ASSETS.items():
         entry = status["assets"][name]
         bad = entry["state"] != "ok"
@@ -243,6 +261,7 @@ def render_status_table(status):
         rows += [cell(spec["title"]), cell(SOURCES[name]), cell(status_text(entry)),
                  cell(short_run(entry.get("run")), "key"),
                  cell(fmt_utc(published) if published else "-", "key"),
+                 cell(data_end(name, entry)),
                  cell(fmt_utc(entry["data_updated_utc"]) if entry.get("data_updated_utc") else "-"),
                  cell(model_cell(entry)), "</tr>"]
     rows.append("</table>")
@@ -305,8 +324,9 @@ def render_readme(status, files):
         "- **Water source**: Copernicus Marine, Mediterranean Sea Physics and Waves Analysis and Forecast, 1/24° grid",
         f"- **Region**: Adriatic Sea ({region.LON_MIN}-{region.LON_MAX}°E, {region.LAT_MIN}-{region.LAT_MAX}°N)",
         f"- **Time frame**: wind: one ALADIN run, hourly steps 0-{region.FORECAST_HOURS}; "
-        f"water: from 00 UTC of the day of the latest Copernicus update, hourly steps 0-{region.MARINE_HOURS}, "
-        "so it always extends past the wind forecast",
+        f"water: from 00 UTC of the day of the latest Copernicus update, hourly steps 0-{region.MARINE_HOURS} "
+        f"(fewer, at least {region.MARINE_MIN_HOURS}, if Copernicus serves a shorter horizon), "
+        "so it normally extends past the wind forecast",
         f"- **Wind resolution**: {region.DX}° (~2.2 km) regular lat-lon grid",
         "- **Water resolution**: native 1/24° (~4 km) points, not regridded",
         "- **Update frequency**: wind every 6 hours (CHMI), water up to three times a day (Copernicus); each file is rebuilt when its data is new",

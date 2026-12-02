@@ -9,7 +9,7 @@ All times are UTC.
 | Term | Meaning | GRIB1 keys |
 |---|---|---|
 | run | ALADIN model run, `YYYYMMDDHH` with hour 00/06/12/18 | `dataDate` (YYYYMMDD), `dataTime` (HH00): the **reference time** of every message |
-| step | forecast hour 0..72 for wind (`region.FORECAST_HOURS`, 73 steps), 0..108 for water (`region.MARINE_HOURS`, 109 steps) | `stepUnits` = 1 (hours), `P1` = step, `P2` = 0 |
+| step | forecast hour 0..72 for wind (`region.FORECAST_HOURS`, 73 steps), 0..108 for water (`region.MARINE_HOURS`, 109 steps; fewer, at least 73, when Copernicus serves a shorter horizon) | `stepUnits` = 1 (hours), `P1` = step, `P2` = 0 |
 | valid time | run + step hours | what viewers show as the field's time |
 | time range indicator | 0: forecast valid at reference + P1 | `timeRangeIndicator` = 0 |
 

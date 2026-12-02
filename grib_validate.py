@@ -15,6 +15,7 @@ import region
 MISSING = 9999.0
 STEPS = region.FORECAST_HOURS + 1
 MARINE_STEPS = region.MARINE_HOURS + 1
+MARINE_MIN_STEPS = region.MARINE_MIN_HOURS + 1
 CORNER_TOLERANCE = 2e-3  # GRIB1 stores corner coordinates in whole millidegrees
 
 # parameter -> (min, max) of the valid values. Directions allow 0.5 degree for packing overshoot.
@@ -136,10 +137,16 @@ def validate_wind(path, ts, ni=region.NX, nj=region.NY, steps=STEPS):
         raise ValidationError("; ".join(problems))
 
 
-def validate_marine(path, ts, lons=None, lats=None, steps=MARINE_STEPS):
+def validate_marine(path, ts, lons=None, lats=None, steps=None):
+    """steps: the number of hourly steps the file must hold; None accepts any number from MARINE_MIN_STEPS
+    to MARINE_STEPS (the file's own last step decides), because Copernicus may serve a shorter horizon."""
     lons = region.MARINE_LONS if lons is None else lons
     lats = region.MARINE_LATS if lats is None else lats
     messages = scan(path)
+    if steps is None:
+        steps = max((m["step"] for m in messages), default=-1) + 1
+        if not MARINE_MIN_STEPS <= steps <= MARINE_STEPS:
+            raise ValidationError(f"{steps} steps, expected {MARINE_MIN_STEPS}..{MARINE_STEPS}")
     corners = (lats[0], lons[0], lats[-1], lons[-1])
     problems = _check(messages, ts, MARINE_RANGES, len(lons), len(lats), corners, steps, tranges=(0,))
     if not problems:
