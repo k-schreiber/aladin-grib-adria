@@ -3,8 +3,8 @@
 
 Usage: python3 marine_grib.py --timestamp YYYYMMDD00 [--outdir DIR]
 
-Reference time = 00 UTC of the day of the newest Copernicus update, hourly steps 0..96 (region.MARINE_HOURS),
-so the file always spans the 72 h of the newest ALADIN run. Native 1/24 degree Copernicus grid, same GRIB1
+Reference time = 00 UTC of the day of the newest Copernicus update, hourly steps 0..108 (region.MARINE_HOURS), or fewer
+when Copernicus serves a shorter horizon (at least region.MARINE_MIN_HOURS = 72 h, the length of one ALADIN run). Native 1/24 degree Copernicus grid, same GRIB1
 conventions as the wind file.
 Needs COPERNICUSMARINE_SERVICE_USERNAME / COPERNICUSMARINE_SERVICE_PASSWORD in the environment.
 """
@@ -123,12 +123,19 @@ def expected_times(t0):
 
 
 def check_axes(currents, waves, t0):
-    """currents / waves are (lons, lats, times). Raises ValueError unless both agree and match the window."""
+    """currents / waves are (lons, lats, times). Raises ValueError unless both agree and match the window.
+    Returns the number of hourly steps both datasets cover from t0: all MARINE_HOURS + 1 of them, or fewer
+    (down to MARINE_MIN_HOURS + 1) when Copernicus serves a shorter horizon. The axis must still start at t0 and
+    have no gap, so a shifted or irregular axis is rejected."""
     want = expected_times(t0)
+    steps = want.size
     for label, (_, _, times) in (("currents", currents), ("waves", waves)):
-        if times.shape != want.shape or (times != want).any():
+        n = min(times.size, want.size)
+        if times.size > want.size or (times[:n] != want[:n]).any() or n < region.MARINE_MIN_HOURS + 1:
             raise ValueError(f"{label}: time axis is {times[:1]}..{times[-1:]} ({times.size} steps), "
-                             f"expected {want[0]}..{want[-1]} ({want.size} hourly steps)")
+                             f"expected {want[0]}..{want[-1]} ({want.size} hourly steps, at least "
+                             f"{region.MARINE_MIN_HOURS + 1})")
+        steps = min(steps, n)
     for i, label in ((0, "longitude"), (1, "latitude")):
         a, b = currents[i], waves[i]
         if a.shape != b.shape or np.abs(a - b).max() > SAME_GRID_TOLERANCE:
@@ -136,6 +143,7 @@ def check_axes(currents, waves, t0):
     nx, ny = currents[0].size, currents[1].size
     if (nx, ny) != (region.MARINE_NX, region.MARINE_NY):
         raise ValueError(f"grid is {nx} x {ny} points, expected {region.MARINE_NX} x {region.MARINE_NY}")
+    return steps
 
 
 def load_data(currents_path, waves_path, t0):
@@ -150,7 +158,7 @@ def load_data(currents_path, waves_path, t0):
         xi, yi = crop_index(lon, region.LON_MIN, region.LON_MAX), crop_index(lat, region.LAT_MIN, region.LAT_MAX)
         # seconds, not hours: truncating to hours would hide a half-hour offset of the time stamps
         sources[label] = (ds, xi, yi, (lon[xi], lat[yi], ds["time"].values.astype("datetime64[s]")))
-    check_axes(sources["currents"][3], sources["waves"][3], t0)
+    steps = check_axes(sources["currents"][3], sources["waves"][3], t0)
 
     data = {}
     for name, _, _, source in FIELDS:
@@ -158,7 +166,7 @@ def load_data(currents_path, waves_path, t0):
         var = ds[name]
         if var.dims != ("time", "latitude", "longitude"):
             raise ValueError(f"{name}: unexpected dimensions {var.dims}")
-        data[name] = var.values.astype("float64")[:, yi[0]:yi[-1] + 1, xi[0]:xi[-1] + 1]
+        data[name] = var.values.astype("float64")[:steps, yi[0]:yi[-1] + 1, xi[0]:xi[-1] + 1]
     lons, lats = sources["currents"][3][0], sources["currents"][3][1]
     systems = {label: ds.attrs.get("source") for label, (ds, _, _, _) in sources.items()}
     for ds, _, _, _ in sources.values():
@@ -279,7 +287,11 @@ def main(argv=None):
             data, lons, lats, systems = load_data(currents, waves, t0)
         tmp_file, count = write_grib(final, data, lons, lats, t0)
         try:
-            grib_validate.validate_marine(tmp_file, args.timestamp)
+            steps = len(next(iter(data.values())))
+            if steps < region.MARINE_HOURS + 1:
+                print(f"WARNING: Copernicus serves only {steps} of {region.MARINE_HOURS + 1} hourly steps from "
+                      f"{args.timestamp}; the water file ends {steps - 1} h after the reference time")
+            grib_validate.validate_marine(tmp_file, args.timestamp, steps=steps)
             os.replace(tmp_file, final)  # only a validated file ever gets the final name
         finally:
             if os.path.exists(tmp_file):
@@ -298,6 +310,7 @@ def main(argv=None):
             "retires_utc": retires,
             "grid": {"ni": int(lons.size), "nj": int(lats.size)},
             "messages": count,
+            "steps": steps,
         }
         with open(os.path.join(args.outdir, "marine_meta.json"), "w") as f:
             json.dump(meta, f, indent=1)

@@ -15,6 +15,10 @@ FORECAST_HOURS = 72  # the wind GRIB holds the hourly steps 0..FORECAST_HOURS of
 # (complete 03-04:30) ends 96 h and the 06 UTC run (complete 09-10:30) 102 h after 00 UTC of D. 108 h adds a margin
 # of 6 h for a late update; a whole missed Copernicus day is not covered and is flagged on the page.
 MARINE_HOURS = 108
+# Copernicus sometimes serves less than MARINE_HOURS ahead (29-30 Nov 2026: the currents ended at 03 Dec 11 UTC, 83-107 h
+# after the reference time, and every water run failed). The water GRIB then simply gets fewer steps, down to this
+# minimum: the 72 h of the newest 00 UTC ALADIN run. The page warns when the water file ends before the wind file.
+MARINE_MIN_HOURS = 72
 
 # Copernicus Med-MFC grid (currents and waves share it): 1/24 degree from this origin.
 COPERNICUS_LON0 = -17.291666
