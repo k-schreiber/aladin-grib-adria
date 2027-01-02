@@ -1,0 +1,25 @@
+{
+ "schema": 1,
+ "updated_utc": "2027-01-02T17:15:14Z",
+ "assets": {
+  "wind": {
+   "state": "ok",
+   "run": "2027010212",
+   "published_utc": "2027-01-02T17:15:14Z",
+   "failed_for": null,
+   "failed_since_utc": null
+  },
+  "marine": {
+   "state": "ok",
+   "run": "2027010200",
+   "published_utc": "2027-01-02T17:15:14Z",
+   "failed_for": null,
+   "failed_since_utc": null,
+   "data_updated_utc": "2027-01-02T11:32:36.813Z",
+   "model_systems": {
+    "currents": "MedFS EAS11",
+    "waves": "MEDWAM4"
+   }
+  }
+ }
+}
